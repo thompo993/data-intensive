@@ -167,6 +167,19 @@ def get_temporal_composites(geometry, time_window):
         .max()
         .unmask(0)
     )
+    
+    month = ee.Date(start_date).getRange("month")
+    doy = ee.Date(start_date).getRelative("day", "year").add(1)
+
+    burn_date = (
+        ee.ImageCollection("MODIS/061/MCD64A1")
+        .filterDate(month.start(), month.end())
+        .select("BurnDate")
+        .max()
+        .unmask(0)
+    )
+    burnt = burn_date.gt(0).And(burn_date.lte(doy)).toFloat().rename("burnt_area")  
+
 
 
     # 3. Stack everything together
@@ -179,6 +192,7 @@ def get_temporal_composites(geometry, time_window):
         .addBands(wind_data_direction)
         .addBands(fire)
         .clip(geometry)
+        .addBands(burnt)
         .set("system:time_start", ee.Date(start_date).millis())
     )
 
@@ -251,7 +265,7 @@ def save_to_parquet(rows, base_path):
     day = df["window_start"].min().strftime("%Y-%m-%d")
     timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
     # date, timestamp 
-    filename = f"dt{base_path}{day}_ts{timestamp}.parquet"
+    filename = f"{base_path}dt{day}_ts{timestamp}.parquet"
 
 
     directory = os.path.dirname(filename)
@@ -262,7 +276,7 @@ def save_to_parquet(rows, base_path):
     front = ["window_start", "cell_id", "lat", "lon"]
     cols = front + sorted(c for c in df.columns if c not in front)
     tmp = filename + ".tmp"
-    df[cols].to_parquet(filename, index=False)
+    df[cols].to_parquet(tmp, index=False)
     os.replace(tmp, filename)
     print(f"Saved: {filename}")
 
