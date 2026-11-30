@@ -6,27 +6,30 @@ This script fetches data that is desired for processing data, and placing into a
 directory in parquet format, suitable for determing the data.
 
 ## Usage:
-NOT HERE WIP
+This script is fetched by a slurm script. 
 
 ## AI Attribution:
 This script pseudcode was intially written by myself, adn then refined in  RedOne Gemma.
 Gemma only wrote psuedocode, i wrote the final code myself
 '''
 
+# Imports
 import ee
 import os 
 import pandas as pd
 import datetime
 import argparse
 
+# Functions
 def initialize_gee():
     """
-    Handles authentication using the Service Account.
+    Handles authentication using the Service Account. Ensure to set key as global variable
     """
-    key_path = os.getenv('GEE_SERVICE_ACCOUNT_KEY')
+    key_path = os.getenv('GEE_SERVICE_ACCOUNT_KEY') # determining key path
     if not key_path:
-        raise EnvironmentError("GEE_SERVICE_ACCOUNT_KEY not found.")     
+        raise EnvironmentError("GEE_SERVICE_ACCOUNT_KEY not found.") # logic to catch invalid key path
 
+    # initlise and verify credentials 
     credentials = ee.ServiceAccountCredentials('bp-gee-data-pipeline@uk-wildfire-predictor.iam.gserviceaccount.com', 
                                                 key_path,
             )
@@ -40,6 +43,7 @@ def get_uk_aoi() -> ee.Geometry:
     Defines the Area of Interest (AOI) for the UK
     (England, Scotland, Wales and Northern Ireland).
     """
+    # Setting up uk area of interest using existing gelogical boundaries
     uk_aoi = (
         ee.FeatureCollection("FAO/GAUL/2015/level1")
         .filter(ee.Filter.inList("ADM1_NAME", ["England", "Scotland", "Wales", "Northern Ireland"]))
@@ -52,7 +56,7 @@ def get_uk_aoi() -> ee.Geometry:
 def compute_hourly_wind_vector(image):
         """
         Turns U and V ciomponents from NASA/GSFC/MERRA/slv/2. conducts calculations on the GEE server
-        to reduce compute constraints
+        to reduce compute constraints on blue pebble
 
         kwargs: 
         image - image from the database 
@@ -60,6 +64,7 @@ def compute_hourly_wind_vector(image):
         returns: 
         magnitude.addBands(direction) - two bands, magntiude, and direction respectively. 
         """
+        # determine magnitude
         magnitude = (image.expression(
         "sqrt(u**2 + v**2)", {
             "u": image.select("U10M"),
@@ -68,6 +73,7 @@ def compute_hourly_wind_vector(image):
         .rename("wind_magnitude")
         )
 
+        # determine direction 
         direction = (image.expression(
         'atan2(v, u)', {
             'u': image.select('U10M'),
@@ -76,6 +82,7 @@ def compute_hourly_wind_vector(image):
         .rename('wind_direction_rad')
         )
 
+        # stack bands onto one image, so that when it is stacked it is magnitude and direction respectively
         return magnitude.addBands(direction).addBands(image.select(["U10M", "V10M"]))
 
 def get_temporal_composites(geometry, time_window):
@@ -86,16 +93,22 @@ def get_temporal_composites(geometry, time_window):
     3. Create a composite for each (e.g., .max() or .mean()).
     4. Stack them using .addBands().
 
+    operation: 
+    This script utilises ee.Imagecollection, a built in fucntion to extract bands and 
+    conduct various operations (min, max, add, multiply) reducing compute on bp, by conducting it
+    server side on GEE.
+
     kwargs: 
     geometry: UK coastline polygon 
     time_window: (start_date, end_date) in 'YYYY-MM-DD' format
 
     returns: 
-    stacked-image
+    stacked-image, an image with all of the desired bands
     """
 
-
+    # setting up time window
     start_date, end_date = time_window
+
     # temperature 
     temp = (
         ee.ImageCollection("NASA/GLDAS/V021/NOAH/G025/T3H")
@@ -123,21 +136,24 @@ def get_temporal_composites(geometry, time_window):
         .rename("precipitation_mm")
     )
 
-        # satelites 
-    
-
+    # wind vector
     wind_hourly = (
         ee.ImageCollection("NASA/GSFC/MERRA/slv/2")
         .filterBounds(geometry)
         .filterDate(start_date, end_date)
-        .map(compute_hourly_wind_vector)
+        .map(compute_hourly_wind_vector) # compute wind vector uisng function
     )
 
-    wind_data_magnitude = wind_hourly.select("wind_magnitude").max().rename("wind_magnitude")
+    # wind magnitude
+    wind_data_magnitude = wind_hourly.select("wind_magnitude").max().rename("wind_magnitude") 
+    
+    # wind direction
     wind_data_direction = (wind_hourly.select("V10M").mean().atan2(wind_hourly.select("U10M").mean()).rename("wind_direction_rad"))
 
     
     # FIRMs mosaic, put together of multiple overlapping images 
+
+    # import the data mosaic, which takes overlapping images and puts it into one continous image
     firms_mosaic = (
     ee.ImageCollection("FIRMS")
     .filterDate(start_date, end_date)
@@ -145,20 +161,23 @@ def get_temporal_composites(geometry, time_window):
     .mosaic()
     )
 
+    # active fire
     firms = (
         ee.ImageCollection("FIRMS")
         .filterDate(start_date, end_date)
         .filterBounds(geometry)
     )
 
+    # get fire band above certain confidence level
     def to_fire(img):
         return (
-            img.select("T21").gt(320)
-            .And(img.select("confidence").gte(50))
+            img.select("T21").gt(320) # get the brightness temperature from firms
+            .And(img.select("confidence").gte(50)) # get fire where firms is confident there is a fre
             .rename("fire_active")
             .toFloat()
         )
 
+    # set up zeros file to prevent NaN failuires
     zero = ee.Image.constant(0).toFloat().rename("fire_active")
 
     fire = (

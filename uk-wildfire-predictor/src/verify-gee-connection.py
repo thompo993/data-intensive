@@ -12,7 +12,7 @@ python verify-gee-connection.py
 This script was written with RedOne Gemma.
 '''
 
-
+# Imports
 import ee
 import os
 
