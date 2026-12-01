@@ -14,3 +14,26 @@ This code currently is able to pull data from GEE with the use of a SLURM scipt,
 This script is a good first step, firstly you should ensure to create a GEE sercvice account, and save a *secret* `.json` key to verify GEE connection. To prevent data leakage, please ensure you set your key as a global variable using: `export GEE_SERVICE_ACCOUNT_KEY='/home/your_user/keys/my-gee-key.json'`. The code gets MODIS data and looks at one images metadata to confirm GEE is actaully connecting. 
 
 ### `processor.py`
+This script is the main processing step. By default it takes features from various GEE databases: 
+
+| **Dataset** | **Band**                     | **Pixel Size (m)** | **Temporal Resolution** |
+| :---------- | :--------------------------- | :----------------- | :---------------------- |
+| GLDAS-2.1   | Temperature<br>Humidity      | 27830 × 27830      | 3 hours                 |
+| GPM IMERG   | Rainfall                     | 11132 × 11132      | 30 minutes              |
+| MERRA-2     | Wind speed<br>Wind direction | 69375 × 55000      | Hourly                  |
+| FIRMS       | Active Fire                  | 1000 × 1000        | Daily                   |
+| MODIS       | Burnt Area                   | 500 × 500          | Monthly                 |
+
+The code loops through a single day of data, averaging/maxing sub day time resoltuion, and splitting into pixels matching the UK national GRID. Data is saved to parquet for compact binary storage. Usage is as follows: 
+```
+python src/processor.py --start <"start_date"> --end <"end_date">
+```
+
+### `plot_table_bokeh.py`
+This code tabualtes all the data in paquet files. The purpose is for exploratory data analysis and to debug
+python src/plot_table_bokeh.py <"data_directory"> <"output_file">
+
+
+
+### `percent_burnt.py`
+Looks through a given directory and looks up if active fire and burnt area is posotive, and determines percentages of both. Usage `python src/percent_burnt.py`. Simply reads from the "data" file by default. 

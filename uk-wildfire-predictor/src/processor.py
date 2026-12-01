@@ -6,11 +6,13 @@ This script fetches data that is desired for processing data, and placing into a
 directory in parquet format, suitable for determing the data.
 
 ## Usage:
-This script is fetched by a slurm script. 
+This script is fetched by a slurm script. individual usage would be:
+python src/processor.py --start "$TARGET_DATE" --end "$END_DATE_PLUS_ONE"
+
 
 ## AI Attribution:
 This script pseudcode was intially written by myself, adn then refined in  RedOne Gemma.
-Gemma only wrote psuedocode, i wrote the final code myself
+Gemma only wrote psuedocode, i wrote the final code myself.
 '''
 
 # Imports
@@ -186,23 +188,26 @@ def get_temporal_composites(geometry, time_window):
         .max()
         .unmask(0)
     )
-    
-    month = ee.Date(start_date).getRange("month")
-    doy = ee.Date(start_date).getRelative("day", "year").add(1)
+
+    # get burnt area 
+    month = ee.Date(start_date).getRange("month") # get the month
+    doy = ee.Date(start_date).getRelative("day", "year").add(1) # get date of year (not zero indexed)
 
     burn_date = (
         ee.ImageCollection("MODIS/061/MCD64A1")
-        .filterDate(month.start(), month.end())
+        .filterDate(month.start(), month.end())     # filter by month
+
         .select("BurnDate")
         .max()
         .unmask(0)
     )
+
+    # filter mask 1.0 if burned before the doy, and masked if after (preventing temporal data leaking)
     burnt = burn_date.gt(0).And(burn_date.lte(doy)).toFloat().rename("burnt_area")  
 
 
 
-    # 3. Stack everything together
-    # This combines your scalar weather variables and your new hybrid wind features
+    # 3. Stack all bands together  everything together
     stacked_image = (
         temp
         .addBands(humidity)
@@ -218,14 +223,16 @@ def get_temporal_composites(geometry, time_window):
     return stacked_image
 
 def extract_features(stacked_image, geometry, scale=1000):
-    """ extracts spatial features (max, mean stdDev) and
+    """ extracts spatial features (max, mean) and
         timestamps across an ee.Imagecollection (our stacked images)
         puts into 10km grids. 
     """
+    # reduce data of each day to a mean and max. 
     reducer = (ee.Reducer.max()
             .combine(ee.Reducer.mean(), sharedInputs=True)
         )
 
+    # setup grids for pixels
     grid = geometry.coveringGrid(ee.Projection("EPSG:27700"), 10_000)
 
     def image_to_feature(image):
@@ -236,6 +243,8 @@ def extract_features(stacked_image, geometry, scale=1000):
             reducer=reducer, 
             scale=scale,
         )
+
+        # setup time stamp 
         window_start = ee.Date(image.get("system:time_start")).format("YYYY-MM-dd'T'HH:mm:ss")
 
 
@@ -252,10 +261,12 @@ def extract_features(stacked_image, geometry, scale=1000):
         
         return stats.map(get_pixel_centre)
 
-
-    if isinstance(stacked_image, ee.Image):
+    #normalise ee image
+    if isinstance(stacked_image, ee.Image): 
         stacked_image = ee.ImageCollection([stacked_image])
-    features_composite = stacked_image.map(image_to_feature).flatten()
+
+    # map features to each pixel
+    features_composite = stacked_image.map(image_to_feature).flatten() 
     info = features_composite.getInfo()
 
     return [f["properties"] for f in info["features"]]
@@ -276,22 +287,23 @@ def save_to_parquet(rows, base_path):
     if df.empty:
         raise ValueError("No data found from GEE, so not saving...")
 
+    # convert start window to pandas datetime in utc time
     df["window_start"] = pd.to_datetime(df["window_start"], utc=True)
     df = df.sort_values(["window_start", "cell_id"]).reset_index(drop=True)
 
     # 2. Create filename
     # Source - https://stackoverflow.com/a/55022031
     day = df["window_start"].min().strftime("%Y-%m-%d")
-    timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
     # date, timestamp 
+    timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
     filename = f"{base_path}dt{day}_ts{timestamp}.parquet"
 
 
-    directory = os.path.dirname(filename)
+    directory = os.path.dirname(filename) # get dirname
     if directory:
         os.makedirs(directory, exist_ok=True)
     
-    # write temp file and then rename, so a cancelled job cant corrupt (current issue)
+    # write temp file and then rename, so a cancelled job cant corrupt
     front = ["window_start", "cell_id", "lat", "lon"]
     cols = front + sorted(c for c in df.columns if c not in front)
     tmp = filename + ".tmp"
